@@ -1,4 +1,5 @@
 import io
+from importlib.util import find_spec
 from pathlib import Path
 import sys
 import unittest
@@ -107,10 +108,43 @@ class DR4ControlTests(unittest.TestCase):
             archive.writestr("epoch.xml", payload)
         return stream.getvalue()
 
+    def test_explicit_prerelease_rejected_in_live_mode(self):
+        prerelease = xml(DR4).replace(b"<TABLE>", b'<TABLE><PARAM name="release" value="Gaia DR4_RC3"/>')
+        self.assertEqual(dr4.epoch_rows(prerelease, DR4)["reported_release"], "Gaia DR4_RC3")
+        with self.assertRaisesRegex(ValueError, "unexpected epoch release"):
+            dr4.epoch_rows(prerelease, DR4, required_release="Gaia DR4")
+
+    def test_binary_external_stream_declined_before_parser(self):
+        v = (b'<VOTABLE><RESOURCE><TABLE><FIELD name="source_id" datatype="long"/>'
+             b'<DATA><BINARY2><STREAM href="https://example.com/" encoding="base64"/>'
+             b'</BINARY2></DATA></TABLE></RESOURCE></VOTABLE>')
+        with self.assertRaisesRegex(ValueError, "inlined base64"):
+            dr4.epoch_rows(v, DR4)
+
+    @unittest.skipUnless(find_spec("astropy"), "install requirements-dr4-control.txt for BINARY2")
+    def test_binary2_keeps_signed_int64_ids_and_rejects_mixed_or_float(self):
+        import numpy as np
+        from astropy.io.votable import from_table, writeto
+        from astropy.table import Table
+
+        def payload(ids):
+            stream = io.BytesIO()
+            writeto(from_table(Table({"source_id": ids})), stream, tabledata_format="binary2")
+            return stream.getvalue()
+
+        data = self.zipped(payload(np.array([int(DR4)] * 2, dtype="int64")))
+        result = dr4.epoch_rows(data, DR4)
+        self.assertEqual((result["serialization"], result["row_count"]), ("BINARY2", 2))
+        with self.assertRaisesRegex(ValueError, "different source"):
+            dr4.epoch_rows(payload(np.array([int(DR4), int(BH1)], dtype="int64")), DR4)
+        with self.assertRaisesRegex(ValueError, "signed 64-bit"):
+            dr4.epoch_rows(payload(np.array([float(DR4)])), DR4)
+
     def test_epoch_wrong_source_html_error_and_size(self):
         rejected = [xml(BH1), b"<html><body>Busy</body></html>",
                     xml(DR4).replace(b"<RESOURCE>", b'<RESOURCE><INFO name="QUERY_STATUS" value="ERROR"/>'),
-                    self.zipped(b"0" * (dr4.CAP + 1))]
+                    self.zipped(b"0" * (dr4.CAP + 1)),
+                    '<!DOCTYPE VOTABLE [<!ENTITY bad "fake">]>'.encode("utf-16") + xml(DR4)]
         for payload in rejected:
             with self.assertRaises((ValueError, ArchiveError)):
                 dr4.epoch_rows(payload, DR4)

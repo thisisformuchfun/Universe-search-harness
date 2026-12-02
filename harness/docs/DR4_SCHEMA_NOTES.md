@@ -6,6 +6,7 @@ code, DR3 datasets, or control split.
 
 ```sh
 cd harness
+python -m pip install -r requirements-dr4-control.txt  # optional for BINARY2
 python scripts/dr4_control.py --control BH1 --out runs/dr4-control/BH1.json
 ```
 
@@ -32,8 +33,9 @@ python scripts/dr4_control.py --control BH1 --out runs/dr4-control/BH1.json
 - Fetch [epoch astrometry](https://gaia.aip.de/metadata/gaiadr4/epoch_astrometry/)
   by mapped source ID using ESA DataLink's
   [published retrieval options](https://docs.astropy.org/projects/astroquery/en/latest/api/astroquery.gaia.GaiaClass.html).
-  Only bounded, source-verified VOTable TABLEDATA is counted; other
-  serializations fail closed pending a verified parser. The transport check
+  Bounded, source-verified VOTable TABLEDATA or BINARY2 is accepted. BINARY2
+  requires the optional pinned Astropy dependency. External streams, mixed
+  source responses and unsupported serializations fail closed. The transport check
   is not an epoch refit. Keep raw response evidence alongside the report.
   A refit comparison also needs [NSS epoch flags](https://gaia.aip.de/metadata/gaiadr4/nss_epoch_flags/)
   matched to the source, solution and transit; epoch availability alone is
@@ -46,3 +48,14 @@ python scripts/dr4_control.py --control BH1 --out runs/dr4-control/BH1.json
 Next gate: verify a live mapped control, establish the DR4 covariance parameter
 order and units from the release data model, and validate epoch fields with a
 control refit. Only then extend guarded science code in a reviewed change.
+
+### BINARY2 offline check
+
+The [Orbitize mirror of ESA's June prerelease RAW epoch fixture](https://github.com/sblunt/orbitize/blob/main/orbitize/example_data/GAIA_DR4_PRERELEASE_EPOCH_ASTROMETRY_RAW.xml)
+(SHA-256 `f81f4dc11064b72d99f536e3d34365694b839629b424d8247a4b5501016f3ce3`)
+reports `Gaia DR4_RC3` and uses BINARY2. Astropy read 1,008 rows across 12
+sources with signed 64-bit source and transit IDs. A four-column subset of
+source `1457486023639239296` was serialized back to BINARY2 and accepted
+by this probe (115 rows), and the unfiltered file was correctly rejected
+as mixed-source. This is a prerelease serialization check, not a validation
+of the live final-release STANDARD response or the orbit.

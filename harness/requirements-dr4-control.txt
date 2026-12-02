@@ -1,0 +1,2 @@
+# Optional maintainer dependency for Gaia DR4 BINARY2 epoch responses.
+astropy==7.2.0

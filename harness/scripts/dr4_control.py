@@ -108,8 +108,23 @@ def orbit_preview(rows, dr4_id):
     return previews
 
 
-def epoch_rows(raw, expected):
-    """Accept bounded TABLEDATA only; an HTML/empty/unknown response is not a pass."""
+def binary_epoch_table(raw):
+    """Parse inlined BINARY2 with Astropy; never reinterpret IDs as floats."""
+    try:
+        from astropy.io.votable import parse_single_table
+    except ImportError as exc:
+        raise ValueError("BINARY2 support needs requirements-dr4-control.txt") from exc
+    try:
+        return parse_single_table(io.BytesIO(raw), verify="warn").to_table(use_names_over_ids=True)
+    except (ValueError, TypeError, OSError, OverflowError, EOFError) as exc:
+        raise ValueError(f"invalid BINARY2 epoch table: {exc}") from exc
+
+
+def epoch_rows(raw, expected, *, required_release=None):
+    """Summarize a bounded single-source VOTable; refuse external stream URLs."""
+    source_id(expected)
+    if len(raw) > CAP:
+        raise ValueError("epoch payload exceeds cap")
     if zipfile.is_zipfile(io.BytesIO(raw)):
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             members = [m for m in archive.infolist() if not m.is_dir()]
@@ -119,20 +134,55 @@ def epoch_rows(raw, expected):
                 raw = member.read(CAP + 1)
     if len(raw) > CAP:
         raise ValueError("epoch payload exceeds cap")
-    # DataLink VOTables need not contain TAP QUERY_STATUS. Require a real
-    # TABLEDATA result and reject explicit service errors before using it.
-    if re.search(br"<!\s*(?:DOCTYPE|ENTITY)", raw, re.I):
+    # Force UTF-8 before XML parsing so declarations cannot sneak past checks
+    # by being encoded as UTF-16 or UTF-32.
+    decoded = raw.decode("utf-8-sig")
+    if "\x00" in decoded or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", decoded, re.I):
         raise ValueError("unsupported XML declarations")
-    root = ET.fromstring(raw)
+    root = ET.fromstring(decoded)
     local = lambda e: e.tag.rsplit("}", 1)[-1]
     if local(root) != "VOTABLE":
         raise ValueError("DataLink did not return a VOTable")
-    if not any(local(e) == "INFO" and e.get("name", "").upper() == "QUERY_STATUS" for e in root.iter()):
-        root.insert(0, ET.Element("INFO", {"name": "QUERY_STATUS", "value": "OK"}))
-    rows = parse_votable(ET.tostring(root), required=("source_id",))
-    if not rows or any(source_id(row.get("source_id")) != expected for row in rows):
+    statuses = [e for e in root.iter() if local(e) == "INFO" and e.get("name", "").upper() == "QUERY_STATUS"]
+    if any(e.get("value", "").upper() != "OK" for e in statuses):
+        raise ValueError("DataLink reported an error or overflow")
+    tables = [e for e in root.iter() if local(e) == "TABLE"]
+    if len(tables) != 1:
+        raise ValueError("expected exactly one epoch table")
+    fields = [e.get("name") or e.get("ID") for e in tables[0] if local(e) == "FIELD"]
+    if None in fields or len(set(fields)) != len(fields) or "source_id" not in fields:
+        raise ValueError("missing or ambiguous epoch fields")
+    releases = {e.get("value") for e in root.iter()
+                if local(e) == "PARAM" and e.get("name", "").casefold() == "release"}
+    if len(releases) > 1 or (required_release is not None and releases and releases != {required_release}):
+        raise ValueError(f"unexpected epoch release: {sorted(str(v) for v in releases)}")
+    formats = [local(e) for e in tables[0].iter() if local(e) in {"TABLEDATA", "BINARY2", "BINARY", "FITS"}]
+    if formats == ["TABLEDATA"]:
+        if not statuses:
+            root.insert(0, ET.Element("INFO", {"name": "QUERY_STATUS", "value": "OK"}))
+        rows = parse_votable(ET.tostring(root), required=("source_id",))
+        sources = [row.get("source_id") for row in rows]
+    elif formats == ["BINARY2"]:
+        streams = [e for e in root.iter() if local(e) == "STREAM"]
+        if len(streams) != 1 or streams[0].attrib != {"encoding": "base64"} or not streams[0].text:
+            raise ValueError("only inlined base64 BINARY2 streams are supported")
+        # Re-serialize the checked tree instead of handing the raw XML to a
+        # second parser with potentially different encoding rules.
+        table = binary_epoch_table(ET.tostring(root))
+        if "source_id" not in table.colnames:
+            raise ValueError("BINARY2 epoch source_id missing")
+        ids = table["source_id"]
+        if ids.ndim != 1 or ids.dtype.kind != "i" or ids.dtype.itemsize != 8:
+            raise ValueError("BINARY2 source IDs must be signed 64-bit integers")
+        if getattr(ids, "mask", None) is not None and ids.mask.any():
+            raise ValueError("BINARY2 source IDs include nulls")
+        sources = [str(int(v)) for v in ids]
+    else:
+        raise ValueError("unsupported epoch table serialization")
+    if not sources or any(source_id(value) != expected for value in sources):
         raise ValueError("epoch result is empty or contains a different source")
-    return {"row_count": len(rows), "columns": sorted(rows[0])}
+    return {"row_count": len(sources), "columns": sorted(fields), "serialization": formats[0],
+            "reported_release": next(iter(releases), None)}
 
 
 def fetch_epoch(connector, dr4_id, evidence):
@@ -154,7 +204,7 @@ def fetch_epoch(connector, dr4_id, evidence):
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError("stored epoch evidence does not match the payload")
     return {"endpoint": ENDPOINT, "bytes": len(raw), "sha256": digest,
-            "raw_file": path.name, **epoch_rows(raw, dr4_id)}
+            "raw_file": path.name, **epoch_rows(raw, dr4_id, required_release="Gaia DR4")}
 
 
 def probe(control, connector, fetch_epochs):
