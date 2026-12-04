@@ -60,12 +60,13 @@ def mapped_id(rows, dr3_id):
 def confirm_control(rows, dr4_id, control):
     if not rows or len(rows) >= LIMIT:
         raise ValueError("curated control result empty or possibly truncated")
-    expected = f"Gaia {control}".casefold()
+    # ESA documents the curated designation as Gaia-BHnn.
+    expected = {f"Gaia-{control}".casefold(), f"Gaia {control}".casefold()}
     for row in rows:
         if source_id(row.get("source_id")) != dr4_id:
             raise ValueError("unexpected source ID in curated result")
     named = [row for row in rows if " ".join(str(row.get("gaia_black_hole_name", "")).split()).casefold()
-             == expected]
+             in expected]
     if not named:
         raise ValueError(f"the mapped source is not named Gaia {control} in the curated table")
     return named
