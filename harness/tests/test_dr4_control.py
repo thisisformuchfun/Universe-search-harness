@@ -19,7 +19,7 @@ def match(dr4_id=DR4, probable=True, dr3_id=BH1):
             "angular_distance": 1.2, "magnitude_difference": 0.01}
 
 
-def curated(name="Gaia BH1"):
+def curated(name="Gaia-BH1"):
     return {"source_id": DR4, "gaia_black_hole_name": name,
             "special_solution_flag": True, "solution_type": "Orbital", "subtype": "test"}
 
@@ -44,6 +44,16 @@ class DR4ControlTests(unittest.TestCase):
                     [match(float(DR4))], [match()] * dr4.LIMIT]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 dr4.mapped_id(bad, BH1)
+
+    def test_curated_identifier_requires_exact_name_and_source_id(self):
+        for name in ("Gaia-BH1", "  gaia-bh1  ", "Gaia   BH1"):
+            with self.subTest(name=name):
+                self.assertTrue(dr4.confirm_control([curated(name)], DR4, "BH1"))
+        for name in ("Gaia-BH2", "Gaia-BH10", "candidate Gaia-BH1", "Gaia_BH1"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                dr4.confirm_control([curated(name)], DR4, "BH1")
+        with self.assertRaisesRegex(ValueError, "unexpected source ID"):
+            dr4.confirm_control([dict(curated(), source_id=BH1)], DR4, "BH1")
 
     def test_no_dr3_covariance_reuse_even_when_lengths_match(self):
         preview = dr4.orbit_preview([orbit()], DR4)[0]
@@ -81,7 +91,7 @@ class DR4ControlTests(unittest.TestCase):
     def test_wrong_curated_identity_never_reaches_orbit(self):
         connector = Mock()
         connector.tap.side_effect = [ArchiveResult([match()], {}),
-                                     ArchiveResult([curated("Gaia BH2")], {})]
+                                     ArchiveResult([curated("Gaia-BH2")], {})]
         epoch = Mock()
         report = dr4.probe("BH1", connector, epoch)
         self.assertEqual(report["stages"]["identity"]["status"], "BLOCKED")
